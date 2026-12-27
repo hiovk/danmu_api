@@ -423,6 +423,8 @@ const ASS_FORMAT_ENV_KEYS = [
     'assFontSize',
     'assOpacity',
     'assDisplayArea',
+    'assTopArea',
+    'assBottomIgnoreReserve',
     'assScrollDuration',
     'assStaticDuration',
     'assBold',
@@ -476,10 +478,6 @@ function rememberStaleCommentEntry(videoUrl, entry) {
         const oldestKey = staleCommentFallbackMap.keys().next().value;
         staleCommentFallbackMap.delete(oldestKey);
     }
-}
-
-export function clearStaleCommentFallback() {
-    staleCommentFallbackMap.clear();
 }
 
 export function getCommentCacheEpoch() {

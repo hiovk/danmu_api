@@ -27,6 +27,11 @@ export function recordHttpFailure(error) {
   if (!state.lastError) state.lastError = error;
 }
 
+export function recordHttpSuccess() {
+  const state = httpFailureContext.getStore();
+  if (state) state.hadSuccess = true;
+}
+
 // 单次搜索请求内的 HTTP 响应复用缓存: 相同 URL 的重复 GET 直接复用, 借助 AsyncLocalStorage 实现请求级隔离
 export const httpCacheContext = new AsyncLocalStorage();
 
@@ -577,10 +582,14 @@ async function httpGetBody(url, options = {}) {
       }
 
       let parsedData;
-      try {
-        parsedData = JSON.parse(data);  // 尝试将文本解析为 JSON
-      } catch (e) {
-        parsedData = data;  // 如果解析失败，保留原始文本
+      if (options.rawData) {
+        parsedData = data;
+      } else {
+        try {
+          parsedData = JSON.parse(data);  // 尝试将文本解析为 JSON
+        } catch (e) {
+          parsedData = data;  // 如果解析失败，保留原始文本
+        }
       }
 
       // 获取所有 headers，但特别处理 set-cookie
@@ -612,6 +621,7 @@ async function httpGetBody(url, options = {}) {
       }
 
       // 模拟 iOS 环境：返回 { data: ... } 结构
+      recordHttpSuccess();
       return {
         data: parsedData,
         status: response.status,
@@ -621,7 +631,6 @@ async function httpGetBody(url, options = {}) {
     } catch (error) {
       clearTimeout(timeoutId);
       lastError = error;
-      recordHttpFailure(error);
       const currentSource = sourceLogContext.getStore() || "system";
 
       // 如果是外部信号导致的中断，停止重试并直接抛出
@@ -663,6 +672,7 @@ async function httpGetBody(url, options = {}) {
   // 所有重试都失败，抛出最后一个错误
   const finalSource = sourceLogContext.getStore() || "system";
   log("error", `[${finalSource}] [请求模拟] 所有重试均失败 (${maxRetries + 1} 次尝试)`);
+  recordHttpFailure(lastError);
   throw lastError;
 }
 
@@ -719,20 +729,33 @@ async function httpPostBody(url, body, options = {}) {
           redirect: allow_redirects ? 'follow' : 'manual',
         });
 
-      clearTimeout(timeoutId);
+      let parsedData;
+      if (options.base64Data) {
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        let binary = '';
+        for (let i = 0; i < bytes.length; i += 0x8000) {
+          binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+        }
+        parsedData = btoa(binary);
+      } else {
+        const data = await response.text();
 
-      const data = await response.text();
+        if (!response.ok && !validStatusCodes.includes(response.status)) {
+          log("error", `[${currentSource}] [请求模拟] response data: `, data);
+          throw new Error(`HTTP error! status: ${response.status}`);
+        }
 
-      if (!response.ok && !validStatusCodes.includes(response.status)) {
-        log("error", `[${currentSource}] [请求模拟] response data: `, data);
-        throw new Error(`HTTP error! status: ${response.status}`);
+        try {
+          parsedData = JSON.parse(data);  // 尝试将文本解析为 JSON
+        } catch (e) {
+          parsedData = data;  // 如果解析失败，保留原始文本
+        }
       }
 
-      let parsedData;
-      try {
-        parsedData = JSON.parse(data);  // 尝试将文本解析为 JSON
-      } catch (e) {
-        parsedData = data;  // 如果解析失败，保留原始文本
+      clearTimeout(timeoutId);
+
+      if (!response.ok && !validStatusCodes.includes(response.status)) {
+        throw new Error(`HTTP error! status: ${response.status}`);
       }
 
       // 请求成功，返回结果
@@ -741,6 +764,7 @@ async function httpPostBody(url, body, options = {}) {
       }
 
       // 模拟 iOS 环境：返回 { data: ... } 结构
+      recordHttpSuccess();
       return {
         data: parsedData,
         status: response.status,
@@ -750,7 +774,6 @@ async function httpPostBody(url, body, options = {}) {
     } catch (error) {
       clearTimeout(timeoutId);
       lastError = error;
-      recordHttpFailure(error);
       const currentSource = sourceLogContext.getStore() || "system";
 
       // 如果是外部信号导致的中断，停止重试并直接抛出
@@ -792,6 +815,7 @@ async function httpPostBody(url, body, options = {}) {
   // 所有重试都失败，抛出最后一个错误
   const finalSource = sourceLogContext.getStore() || "system";
   log("error", `[${finalSource}] [请求模拟] 所有重试均失败 (${maxRetries + 1} 次尝试)`);
+  recordHttpFailure(lastError);
   throw lastError;
 }
 
@@ -862,6 +886,7 @@ async function httpRequestMethodBody(method, url, body, options = {}) {
       parsedData = textData;
     }
 
+    recordHttpSuccess();
     return {
       data: parsedData,
       status: response.status,
@@ -869,6 +894,7 @@ async function httpRequestMethodBody(method, url, body, options = {}) {
     };
   } catch (error) {
     const currentSource = sourceLogContext.getStore() || "system";
+    recordHttpFailure(error);
     log("error", `[${currentSource}] [请求模拟] 请求失败:`, error.message);
     log("error", '详细诊断:');
     log("error", '- URL:', url);
@@ -967,6 +993,7 @@ async function httpGetWithStreamCheckBody(url, options, checkCallback) {
         log("info", `[${currentSource}] [流式请求] 检测到无效数据(回退模式),丢弃结果`);
         return null;
       }
+      recordHttpSuccess();
       try { return JSON.parse(text); } catch { return text; }
     }
 
@@ -1025,16 +1052,13 @@ async function httpGetWithStreamCheckBody(url, options, checkCallback) {
     }
 
     const resultText = new TextDecoder("utf-8").decode(chunksAll);
-    try {
-      return JSON.parse(resultText);
-    } catch (e) {
-      return resultText;
-    }
+    recordHttpSuccess();
+    try { return JSON.parse(resultText); } catch { return resultText; }
 
   } catch (error) {
     const currentSource = sourceLogContext.getStore() || "system";
     clearTimeout(timeoutId);
-    recordHttpFailure(error);
+    if (!options.signal?.aborted) recordHttpFailure(error);
     if (error.name === 'AbortError') {
       return null;
     }

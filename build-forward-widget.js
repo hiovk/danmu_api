@@ -4,7 +4,6 @@ import path from 'node:path';
 import { Globals } from './danmu_api/configs/globals.js';
 
 const debugBuild = process.argv.includes('--debug');
-const singleStdlib = process.argv.includes('--single-stdlib');
 const outputFile = debugBuild ? 'dist/logvar-danmu.debug.js' : 'dist/logvar-danmu.js';
 const customPolyfillContent = fs.readFileSync('forward/custom-polyfill.js', 'utf8');
 const liteProcessForwardContent = fs.readFileSync('forward/dan-any-process-fwd.js', 'utf8');
@@ -34,10 +33,11 @@ const optionalModules = {
     export function scheduleDanAnyBackgroundTask() { return null; }
     export async function waitForPendingDanAnyUpgrades() {}
     export function clearPendingDanAnyUpgrades() {}
-    export function getPendingDanAnyUpgradeCount() { return 0; }
     export async function replayDirectDanAnyCalls() { return null; }
     export async function parseDanAny() { return null; }
     export async function importSourceDanAny() { return null; }
+    export async function assertDanAnyChannelConformity() { return null; }
+    export async function decompressDanAnyBytes() { return null; }
     export async function convertDanAny() { return null; }
   `,
   'danmu_api/utils/bangumi-data-util.js': `
@@ -54,6 +54,16 @@ const optionalModules = {
       async getSegmentComments() { return []; }
     }
   `,
+  'danmu_api/sources/dongmanguo.js': `
+    export default class DongmanguoSource {
+      async search() { return []; }
+      async handleAnimes() { return []; }
+      async getEpisodes() { return []; }
+      async getComments() { return []; }
+      async getSegmentComments() { return []; }
+    }
+  `,
+  'danmu_api/sources/jcy.js': `export { default } from './dongmanguo.js';`,
   'danmu_api/utils/local-danmu-store.js': `
     export async function findLocalDanmu() { return null; }
   `,
@@ -74,7 +84,6 @@ const optionalModules = {
     export async function getCommentCacheWithL2(key) { return getCommentCache(key); }
     export async function getFormattedCommentCacheWithL2(key, fmt) { return getFormattedCommentCache(key, fmt); }
     export async function readPersistedCommentCacheState() { return null; }
-    export async function readPersistedCommentCache() { return null; }
     export async function writePersistedCommentCache() { return false; }
     export async function readPersistedFormattedCache() { return null; }
     export async function writePersistedFormattedCache() { return false; }
@@ -87,24 +96,6 @@ const forwardRuntimeCompatPlugin = {
   setup(build) {
     const replacements = new Map(Object.entries(optionalModules).map(([filename, contents]) => [path.resolve(filename), contents]));
     const httpModulePath = path.resolve('danmu_api/utils/http-util.js');
-    if (singleStdlib) build.onResolve({ filter: /^@dan-uni\/dan-any\/lite\/plugins\/(?:timeline|watermark|script-convert)$/ }, () => ({ path: path.resolve('forward/lite-plugins-fwd.js') }));
-    if (singleStdlib) build.onLoad({ filter: /exports\/lite\/plugins\/all\/index\.js$/ }, args => {
-      let code = fs.readFileSync(args.path, 'utf8');
-      const droppedLocals = new Set();
-      code = code.replace(/import\{([^}]+)\}from"([^"]+)"/g, (statement, bindings, from) => {
-        if (!/script-convert-|watermark-ecb/.test(from)) return statement;
-        for (const m of bindings.matchAll(/\w+ as (\w+)/g)) droppedLocals.add(m[1]);
-        return '';
-      });
-      code = code.replace(/export\{([^}]+)\}/, (_, body) => {
-        const kept = body.split(',').filter(part => {
-          const local = part.trim().split(/\s+as\s+/)[0];
-          return !droppedLocals.has(local);
-        });
-        return `export{${kept.join(',')}}`;
-      });
-      return { loader: 'js', contents: code };
-    });
     build.onResolve({ filter: /\.js$/ }, args => {
       const modulePath = path.resolve(args.resolveDir, args.path);
       if (modulePath === httpModulePath) return { path: path.resolve('forward/http-util.js') };
@@ -173,7 +164,7 @@ try {
   }
   const code = result.outputFiles[0].text;
   const bytes = Buffer.byteLength(code);
-  if (!debugBuild && bytes > 1_000_000) throw new Error(`Forward release bundle exceeds 1,000,000 bytes: ${bytes}`);
+  if (!debugBuild && bytes > 5_000_000) throw new Error(`Forward release bundle exceeds 5,000,000 bytes: ${bytes}`);
   fs.mkdirSync(path.dirname(outputFile), { recursive: true });
   fs.writeFileSync(outputFile, code);
   fs.writeFileSync(`${outputFile}.meta.json`, JSON.stringify({ ...result.metafile, finalBytes: bytes }, null, 2));

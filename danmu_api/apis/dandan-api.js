@@ -213,6 +213,11 @@ async function runCommentFetchWithConfiguredMode(fetchFn) {
   return { result: dual.result, session: dual.session, mode: 'dual' };
 }
 
+async function runCommentFetchWithoutBackgroundUpgrade(fetchFn) {
+  const mode = resolveEffectiveDanAnyMode(globals.danAnyMode) === 'full' ? 'full' : 'lite';
+  return { result: await runWithDanAnyMode(mode, fetchFn), mode };
+}
+
 function scheduleDirectFullCachePersist(cacheKey, comments, expectedEpoch) {
   if (!cacheKey || !Array.isArray(comments) || !isCommentCacheReusable(comments.length)) return;
   scheduleDanAnyBackgroundTask(`persist:${cacheKey}`, async () => {
@@ -2824,6 +2829,7 @@ function resolveSourceAndRealId(url) {
  */
 function detectPlatformFromUrl(url) {
   if (String(url).startsWith('hongguo:') || isHongguoPlayerUrl(url)) return 'hongguo';
+  if (String(url).startsWith('jcy:')) return 'jcy';
   if (url.includes('.qq.com')) return 'tencent';
   if (url.includes('.iqiyi.com')) return 'iqiyi';
   if (url.includes('.mgtv.com')) return 'imgo';
@@ -2851,7 +2857,7 @@ function cleanSeriesFileTitle(title, year) {
 export async function extractTitleSeasonEpisode(cleanFileName) {
   // Emby 可能传入完整路径；自动匹配只处理最后一级真实文件名。
   const fileName = String(cleanFileName || '').split(/[\\/]/).pop().trim();
-  const regex = /^(.+?)(?:[.\s_]+|(?<=\S)-)S(\d+)E(\d+)/i;
+  const regex = /^(.+?)(?:[.\s_]+|(?<=\S)-|(?<=[)）]))S(\d+)E(\d+)/i;
   const match = fileName.match(regex);
 
   let title, season, episode, year;
@@ -4728,7 +4734,9 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
   let sharedFlight = false;
   let usedStaleFallback = false;
   if (segmentFlag) {
-    danmus = await fetchEpisodeDanmus();
+    const executed = await runCommentFetchWithoutBackgroundUpgrade(fetchEpisodeDanmus);
+    danmus = executed.result;
+    fetchMode = executed.mode;
   } else {
     try {
       const executed = await runSingleFlightCommentFetch(`comment:${cacheKey}`, () => runCommentFetchWithConfiguredMode(fetchEpisodeDanmus));
@@ -5149,10 +5157,12 @@ export async function getCommentByUrl(videoUrl, queryFormat, segmentFlag, includ
     let fetchMode = 'full';
     let sharedFlight = false;
     let usedStaleFallback = false;
-    const upstreamFailures = { failures: 0, lastError: null };
+    const upstreamFailures = { failures: 0, lastError: null, hadSuccess: false };
     await httpFailureContext.run(upstreamFailures, async () => {
       if (segmentFlag) {
-        danmus = await fetchUrlDanmus();
+        const executed = await runCommentFetchWithoutBackgroundUpgrade(fetchUrlDanmus);
+        danmus = executed.result;
+        fetchMode = executed.mode;
       } else {
         try {
           const executed = await runSingleFlightCommentFetch(`url:${cacheKey}`, () => runCommentFetchWithConfiguredMode(fetchUrlDanmus));
@@ -5177,7 +5187,7 @@ export async function getCommentByUrl(videoUrl, queryFormat, segmentFlag, includ
       }
     });
 
-    if (!usedStaleFallback && Array.isArray(danmus) && danmus.length === 0 && upstreamFailures.failures > 0) {
+    if (!usedStaleFallback && Array.isArray(danmus) && danmus.length === 0 && upstreamFailures.failures > 0 && !upstreamFailures.hadSuccess) {
       log('error', `[system] [LogVar-API] Upstream danmaku fetch failed (${upstreamFailures.failures} HTTP failures): ${upstreamFailures.lastError?.message || ''}`);
       phase('弹幕·抓取与过滤', {
         status: 'fail',
@@ -5405,6 +5415,8 @@ export async function getSegmentComment(segment, queryFormat) {
       } else if (platform === "other_server") {
         return sourceLogContext.run('other', () => otherSource.getSegmentComments(segment));
       }
+      const segmentSource = getSourceByKey(platform);
+      if (segmentSource?.getSegmentComments) return sourceLogContext.run(platform, () => segmentSource.getSegmentComments(segment));
       return [];
     };
 
